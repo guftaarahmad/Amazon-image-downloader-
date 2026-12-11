@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Amazon Image Downloader</title>
+<meta name="claude:search" content="A browser tool that reads an uploaded spreadsheet of Amazon product links, finds each image URL and ASIN, downloads every image, optionally gives it a slight background/tone tweak, and packs them all into one ZIP named by ASIN. Works like a small web app: upload a file, click a button, get a ZIP. No install needed.">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1f232c; --border:#2a2f3a;
+    --text:#eef0f3; --muted:#9aa3b2; --accent:#5b8cff; --accent2:#3f6fe0;
+    --ok:#39c07a; --warn:#e0a63f; --err:#e05a5a;
+  }
+  @media (prefers-color-scheme: light){
+    :root{ --bg:#f4f5f7; --panel:#ffffff; --panel2:#f0f1f4; --border:#e1e3e8;
+      --text:#16181d; --muted:#5b6270; --accent:#3f6fe0; --accent2:#2f58c4; }
+  }
+  @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    min-height:100vh; padding:32px 16px 80px;
+  }
+</style>
+</head>
+<body>
+
+<div style="max-width:760px;margin:0 auto;">
+
+  <style>
+    .hdr h1{font-size:1.6rem;margin:0 0 4px}
+    .hdr p{color:var(--muted);margin:0 0 28px;font-size:.95rem;line-height:1.5}
+  </style>
+  <div class="hdr">
+    <h1>📦 Amazon Image Downloader</h1>
+    <p>Upload a spreadsheet with product image links (.xlsx / .xls / .csv). This finds the image URL and ASIN columns automatically, downloads every image, and gives you one ZIP file named by ASIN — right in your browser, nothing to install.</p>
+  </div>
+
+  <style>
+    .card{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:22px;margin-bottom:18px}
+    .drop{
+      border:2px dashed var(--border); border-radius:12px; padding:36px 16px; text-align:center;
+      cursor:pointer; transition:border-color .15s, background .15s;
+    }
+    .drop:hover, .drop.drag{border-color:var(--accent); background:rgba(91,140,255,.06)}
+    .drop input{display:none}
+    .drop .icon{font-size:2rem;margin-bottom:8px}
+    .drop .main{font-weight:600}
+    .drop .sub{color:var(--muted);font-size:.85rem;margin-top:4px}
+    .filename{margin-top:10px;font-size:.85rem;color:var(--accent)}
+  </style>
+  <div class="card">
+    <label class="drop" id="dropZone">
+      <input type="file" id="fileInput" accept=".xlsx,.xls,.csv">
+      <div class="icon">📄</div>
+      <div class="main">Click to choose a file, or drag one here</div>
+      <div class="sub">.xlsx, .xls or .csv</div>
+      <div class="filename" id="fileName"></div>
+    </label>
+  </div>
+
+  <style>
+    .card .row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+    .select-wrap label{display:block;font-size:.8rem;color:var(--muted);margin-bottom:5px}
+    select{
+      background:var(--panel2);color:var(--text);border:1px solid var(--border);
+      border-radius:8px;padding:9px 10px;font-size:.9rem;min-width:200px
+    }
+    .toggle{display:flex;align-items:center;gap:8px;font-size:.9rem;cursor:pointer;user-select:none}
+    .toggle input{width:17px;height:17px;accent-color:var(--accent)}
+    .hint{color:var(--muted);font-size:.8rem;margin-top:10px;line-height:1.5}
+    #detected{display:none}
+  </style>
+  <div class="card" id="detected">
+    <div class="row">
+      <div class="select-wrap">
+        <label>Image link column</label>
+        <select id="urlColSelect"></select>
+      </div>
+      <div class="select-wrap">
+        <label>Name files using (ASIN, if found)</label>
+        <select id="nameColSelect"></select>
+      </div>
+    </div>
+    <div class="hint" id="detectSummary"></div>
+  </div>
+
+  <div class="card" id="options" style="display:none">
+    <label class="toggle">
+      <input type="checkbox" id="tweakToggle">
+      Lightly tweak each image (subtle background tone + brightness shift) and save as WebP instead of the original format
+    </label>
+  </div>
+
+  <style>
+    .btn{
+      display:inline-flex;align-items:center;justify-content:center;gap:8px;
+      background:var(--accent);color:#fff;border:none;border-radius:10px;
+      padding:13px 22px;font-size:1rem;font-weight:600;cursor:pointer;width:100%;
+      transition:background .15s, opacity .15s;
+    }
+    .btn:hover{background:var(--accent2)}
+    .btn:disabled{opacity:.5;cursor:not-allowed}
+  </style>
+  <button class="btn" id="goBtn" style="display:none">Download all images as ZIP</button>
+
+  <style>
+    .progress-wrap{display:none;margin-top:18px}
+    .bar-track{height:10px;background:var(--panel2);border-radius:6px;overflow:hidden;border:1px solid var(--border)}
+    .bar-fill{height:100%;width:0%;background:var(--accent);transition:width .2s}
+    .stats{display:flex;gap:16px;margin-top:10px;font-size:.85rem;color:var(--muted);flex-wrap:wrap}
+    .stats b{color:var(--text)}
+    .log{
+      margin-top:14px;max-height:220px;overflow-y:auto;background:var(--panel2);
+      border:1px solid var(--border);border-radius:10px;padding:10px 14px;
+      font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.78rem;line-height:1.6;
+    }
+    .log .ok{color:var(--ok)}
+    .log .err{color:var(--err)}
+    .log .warn{color:var(--warn)}
+  </style>
+  <div class="card progress-wrap" id="progressWrap">
+    <div class="bar-track"><div class="bar-fill" id="barFill"></div></div>
+    <div class="stats">
+      <div>✅ <b id="okCount">0</b> done</div>
+      <div>⚠️ <b id="proxyCount">0</b> via fallback</div>
+      <div>❌ <b id="failCount">0</b> failed</div>
+      <div><b id="totalCount">0</b> total</div>
+    </div>
+    <div class="log" id="logBox"></div>
+  </div>
+
+</div>
+
+<script>
+const KEYWORDS_URL = ["image","img","picture","photo","url","link"];
+const KEYWORD_ASIN = "asin";
+const IMG_EXTS = [".jpg",".jpeg",".png",".webp",".gif",".bmp"];
+
+let headers = [];
+let rows = [];
+
+const fileInput = document.getElementById("fileInput");
+const dropZone = document.getElementById("dropZone");
+const fileNameEl = document.getElementById("fileName");
+const detectedBox = document.getElementById("detected");
+const urlColSelect = document.getElementById("urlColSelect");
+const nameColSelect = document.getElementById("nameColSelect");
+const detectSummary = document.getElementById("detectSummary");
+const optionsBox = document.getElementById("options");
+const goBtn = document.getElementById("goBtn");
+const tweakToggle = document.getElementById("tweakToggle");
+
+["dragover","dragenter"].forEach(ev => dropZone.addEventListener(ev, e=>{e.preventDefault(); dropZone.classList.add("drag");}));
+["dragleave","drop"].forEach(ev => dropZone.addEventListener(ev, e=>{e.preventDefault(); dropZone.classList.remove("drag");}));
+dropZone.addEventListener("drop", e=>{
+  if(e.dataTransfer.files.length){ fileInput.files = e.dataTransfer.files; handleFile(e.dataTransfer.files[0]); }
+});
+fileInput.addEventListener("change", e=>{
+  if(e.target.files.length) handleFile(e.target.files[0]);
+});
+
+function guessColumn(hdrs, keywords){
+  for(const h of hdrs){
+    const hl = String(h).toLowerCase();
+    for(const kw of keywords){ if(hl.includes(kw)) return h; }
+  }
+  return null;
+}
+
+function handleFile(file){
+  fileNameEl.textContent = "Selected: " + file.name;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    try{
+      const data = new Uint8Array(e.target.result);
+      const wb = XLSX.read(data, {type:"array"});
+      const sheet = wb.Sheets[wb.SheetNames[0]];
+      const json = XLSX.utils.sheet_to_json(sheet, {defval:""});
+      if(!json.length){ alert("No data rows found in that file."); return; }
+      headers = Object.keys(json[0]);
+      rows = json;
+      populateSelects();
+    }catch(err){
+      alert("Could not read that file: " + err.message);
+    }
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+function populateSelects(){
+  urlColSelect.innerHTML = "";
+  nameColSelect.innerHTML = "";
+  const noneOpt = () => { const o=document.createElement("option"); o.value=""; o.textContent="(number files 0001, 0002 ...)"; return o; };
+
+  headers.forEach(h=>{
+    const o1 = document.createElement("option"); o1.value=h; o1.textContent=h; urlColSelect.appendChild(o1);
+    const o2 = document.createElement("option"); o2.value=h; o2.textContent=h; nameColSelect.appendChild(o2);
+  });
+  nameColSelect.insertBefore(noneOpt(), nameColSelect.firstChild);
+
+  const guessedUrl = guessColumn(headers, KEYWORDS_URL);
+  const guessedAsin = guessColumn(headers, [KEYWORD_ASIN]);
+  if(guessedUrl) urlColSelect.value = guessedUrl;
+  if(guessedAsin) nameColSelect.value = guessedAsin; else nameColSelect.value = "";
+
+  detectSummary.textContent = `${rows.length} row(s) found. ` +
+    (guessedUrl ? `Auto-detected image column "${guessedUrl}".` : "Could not auto-detect the image column — please pick one.") +
+    " " + (guessedAsin ? `Auto-detected ASIN column "${guessedAsin}".` : "No ASIN column detected — files will be numbered unless you pick one.");
+
+  detectedBox.style.display = "block";
+  optionsBox.style.display = "block";
+  goBtn.style.display = "block";
+}
+
+function sanitize(name){
+  return String(name).replace(/[^\w\-]/g, "").trim();
+}
+
+function extFromUrl(url){
+  try{
+    const u = new URL(url);
+    const ext = u.pathname.split(".").pop().toLowerCase();
+    const dotExt = "." + ext;
+    if(IMG_EXTS.includes(dotExt)) return dotExt;
+  }catch(e){}
+  return ".jpg";
+}
+
+function buildTasks(){
+  const urlCol = urlColSelect.value;
+  const nameCol = nameColSelect.value;
+  const seen = new Set();
+  const usedNames = {};
+  const tasks = [];
+
+  rows.forEach((row, i) => {
+    const cell = String(row[urlCol] || "").trim();
+    if(!cell) return;
+    const urls = cell.split(/[|,;\r\n]+/).map(s=>s.trim()).filter(s=>s.toLowerCase().startsWith("http"));
+    if(!urls.length) return;
+
+    let base = nameCol ? sanitize(row[nameCol]) : "";
+    if(!base) base = String(i+1).padStart(4,"0");
+
+    if(usedNames[base] !== undefined){
+      usedNames[base]++;
+      base = `${base}_dup${usedNames[base]}`;
+    } else {
+      usedNames[base] = 0;
+    }
+
+    urls.forEach((url, j) => {
+      if(seen.has(url)) return;
+      seen.add(url);
+      const suffix = urls.length > 1 ? `_${j+1}` : "";
+      const fileName = `${base}${suffix}${extFromUrl(url)}`;
+      tasks.push({url, fileName});
+    });
+  });
+
+  return tasks;
+}
+
+function log(msg, cls){
+  const box = document.getElementById("logBox");
+  const line = document.createElement("div");
+  if(cls) line.className = cls;
+  line.textContent = msg;
+  box.appendChild(line);
+  box.scrollTop = box.scrollHeight;
+}
+
+async function fetchImageBlob(url){
+  // try direct fetch first
+  try{
+    const resp = await fetch(url, {mode:"cors"});
+    if(resp.ok) return {blob: await resp.blob(), viaProxy:false};
+    throw new Error("HTTP " + resp.status);
+  }catch(e){
+    // fall back to a public read-only proxy to get around sites without CORS headers
+    try{
+      const proxied = "https://api.allorigins.win/raw?url=" + encodeURIComponent(url);
+      const resp2 = await fetch(proxied);
+      if(resp2.ok) return {blob: await resp2.blob(), viaProxy:true};
+      throw new Error("proxy HTTP " + resp2.status);
+    }catch(e2){
+      throw new Error("direct & proxy fetch both failed");
+    }
+  }
+}
+
+function loadImageFromBlob(blob){
+  return new Promise((resolve, reject)=>{
+    const img = new Image();
+    const url = URL.createObjectURL(blob);
+    img.onload = () => { resolve(img); };
+    img.onerror = (e) => { reject(new Error("could not decode image")); };
+    img.src = url;
+  });
+}
+
+async function tweakAndConvert(blob){
+  const img = await loadImageFromBlob(blob);
+  const canvas = document.createElement("canvas");
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+  const ctx = canvas.getContext("2d");
+
+  const b = 1 + (Math.random()*0.08 - 0.04);
+  const c = 1 + (Math.random()*0.08 - 0.04);
+  const s = 1 + (Math.random()*0.08 - 0.04);
+  ctx.filter = `brightness(${b}) contrast(${c}) saturate(${s})`;
+  ctx.drawImage(img, 0, 0);
+  ctx.filter = "none";
+
+  // nudge near-white background pixels by a small random tint
+  try{
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const d = imgData.data;
+    const dr = Math.round((Math.random()*12)-6);
+    const dg = Math.round((Math.random()*12)-6);
+    const db = Math.round((Math.random()*12)-6);
+    for(let i=0;i<d.length;i+=4){
+      if(d[i] >= 235 && d[i+1] >= 235 && d[i+2] >= 235){
+        d[i]   = Math.max(0, Math.min(255, d[i]+dr));
+        d[i+1] = Math.max(0, Math.min(255, d[i+1]+dg));
+        d[i+2] = Math.max(0, Math.min(255, d[i+2]+db));
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+  }catch(e){
+    // canvas tainted (source blocked pixel read) - skip pixel tweak, keep the filter-based change
+  }
+
+  return new Promise((resolve)=>{
+    canvas.toBlob((outBlob)=> resolve(outBlob), "image/webp", 0.92);
+  });
+}
+
+goBtn.addEventListener("click", async () => {
+  const tasks = buildTasks();
+  if(!tasks.length){ alert("No valid image URLs found with the selected column."); return; }
+
+  goBtn.disabled = true;
+  goBtn.textContent = "Working...";
+  document.getElementById("progressWrap").style.display = "block";
+  document.getElementById("logBox").innerHTML = "";
+  document.getElementById("totalCount").textContent = tasks.length;
+
+  const zip = new JSZip();
+  let ok=0, proxy=0, fail=0;
+  const doTweak = tweakToggle.checked;
+
+  for(let i=0;i<tasks.length;i++){
+    const t = tasks[i];
+    try{
+      const {blob, viaProxy} = await fetchImageBlob(t.url);
+      if(viaProxy) proxy++;
+
+      let finalBlob = blob;
+      let finalName = t.fileName;
+      if(doTweak){
+        try{
+          finalBlob = await tweakAndConvert(blob);
+          finalName = t.fileName.replace(/\.[^.]+$/, "") + ".webp";
+        }catch(e){
+          log(`${t.fileName} - tweak failed, kept original: ${e.message}`, "warn");
+        }
+      }
+
+      zip.file(finalName, finalBlob);
+      ok++;
+      log(`[${i+1}/${tasks.length}] ${finalName} - OK${viaProxy ? " (via fallback)" : ""}`, "ok");
+    }catch(e){
+      fail++;
+      log(`[${i+1}/${tasks.length}] ${t.fileName} - FAILED (${e.message})`, "err");
+    }
+
+    document.getElementById("okCount").textContent = ok;
+    document.getElementById("proxyCount").textContent = proxy;
+    document.getElementById("failCount").textContent = fail;
+    document.getElementById("barFill").style.width = Math.round(((i+1)/tasks.length)*100) + "%";
+  }
+
+  if(ok > 0){
+    log("Zipping...", "warn");
+    const content = await zip.generateAsync({type:"blob"});
+    saveAs(content, "images.zip");
+    log("Done! ZIP download started.", "ok");
+  } else {
+    log("Nothing downloaded successfully - no ZIP was created.", "err");
+  }
+
+  goBtn.disabled = false;
+  goBtn.textContent = "Download all images as ZIP";
+});
+</script>
+
+</body>
+</html>
